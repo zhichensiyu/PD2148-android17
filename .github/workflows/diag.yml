@@ -1,0 +1,33 @@
+name: diag
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 诊断 apt 与网络
+        run: |
+          {
+            echo "date: $(date -u +%FT%TZ)"
+            echo "os: $(. /etc/os-release; echo $PRETTY_NAME)"
+            sudo -n true 2>&1; echo "sudo_noninteractive_rc=$?"
+            echo "archive_http: $(curl -s -o /dev/null -w '%{http_code}' --max-time 15 http://archive.ubuntu.com/ubuntu/ || echo fail)"
+            echo "ports_http: $(curl -s -o /dev/null -w '%{http_code}' --max-time 15 http://ports.ubuntu.com/ubuntu-ports/ || echo fail)"
+            echo "--- sources ---"
+            grep -rhs "^deb " /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | head -6
+          } > diag.txt 2>&1
+          sudo apt-get update > aptu.log 2>&1; echo "update_rc=$?" >> diag.txt
+          tail -12 aptu.log >> diag.txt
+          sudo apt-get install -y libc6-dev-arm64-cross gcc-aarch64-linux-gnu dwarves > apti.log 2>&1; echo "install_rc=$?" >> diag.txt
+          tail -25 apti.log >> diag.txt
+          {
+            echo "socket_h: $(ls /usr/aarch64-linux-gnu/include/sys/socket.h 2>/dev/null || echo MISSING)"
+            echo "pahole: $(command -v pahole || echo MISSING)"
+            echo "aarch64gcc: $(command -v aarch64-linux-gnu-gcc || echo MISSING)"
+          } >> diag.txt
+          cat diag.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diag
+          path: diag.txt
