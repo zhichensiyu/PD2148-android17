@@ -10,3 +10,7 @@
   CC      net/mac80211/scan.o
   CC      net/ipv6/mcast.o
   CC      drivers/i2c/i2c-core-of.o
+--- 16:29:28 tail ---
+  CC      drivers/pci/controller/dwc/pcie-designware-plat.o
+  CC      net/wireless/core.o
+  CC      drivers/of/address.o
