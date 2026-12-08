@@ -39,9 +39,13 @@ jobs:
             echo "date: $(date -u +%FT%TZ)"; echo "cores: $(nproc)"
             free -g || true; df -BG / || true
           } | tee report.txt
-          sudo apt-get update -qq || true
-          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev \
-            python3 cpio lz4 zstd zip unzip rsync || echo "APT_PARTIAL"
+          sudo apt-get update > apt.log 2>&1; echo "update_rc=$?" | tee -a report.txt
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
+            python3 cpio lz4 zstd zip unzip rsync gcc-aarch64-linux-gnu libc6-dev-arm64-cross dwarves >> apt.log 2>&1
+          echo "install_rc=$?" | tee -a report.txt
+          tail -8 apt.log | tee -a report.txt || true
+          echo "socket_h: $(ls /usr/aarch64-linux-gnu/include/sys/socket.h 2>/dev/null || echo MISSING)" | tee -a report.txt
+          echo "pahole: $(command -v pahole || echo MISSING)" | tee -a report.txt
 
       - name: 工具链自检
         run: |
