@@ -93,13 +93,28 @@ jobs:
           fi
           exit 0
 
+      - name: 内核构建自检
+        run: |
+          set -u +e
+          {
+            echo "=== 内核构建自检 ==="
+            echo "--- 顶层 Makefile 里 usr/all/Image ---"
+            grep -nE "^(all:|Image:|usr|core-y|subdir-y)" kernel/Makefile | head -20 || true
+            echo "--- usr/include/Makefile 100-130 ---"
+            sed -n '100,130p' kernel/usr/include/Makefile || true
+            echo "--- .config 相关 ---"
+            grep -nE "IKHEADERS|HEADERS|KHEADERS" out/.config | head || true
+            echo "pahole=$(command -v pahole || echo MISSING) sysroot=$(ls /usr/aarch64-linux-gnu/include/sys/socket.h 2>/dev/null || echo MISSING)"
+          } | tee -a report.txt
+          exit 0
+
       - name: 编译 Image
         env:
           DEFCONFIG: ${{ inputs.defconfig }}
           JOBS: ${{ inputs.jobs }}
           CROSS_COMPILE: aarch64-linux-gnu-
           CLANG_TRIPLE: aarch64-linux-gnu-
-          KCPPFLAGS: --sysroot=/usr/aarch64-linux-gnu
+          KCPPFLAGS: -I/usr/aarch64-linux-gnu/include
         run: |
           set -u +e
           [ -d kernel ] || { echo "NO_SOURCE" | tee -a report.txt; exit 0; }
