@@ -43,6 +43,17 @@ jobs:
           sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev \
             python3 cpio lz4 zstd zip unzip rsync || echo "APT_PARTIAL"
 
+      - name: 工具链自检
+        run: |
+          {
+            echo "=== 工具链自检 ==="
+            echo "pahole: $(command -v pahole || echo MISSING)"
+            echo "aarch64-gcc: $(command -v aarch64-linux-gnu-gcc || echo MISSING)"
+            echo "sysroot_socket_h: $(ls /usr/aarch64-linux-gnu/include/sys/socket.h 2>/dev/null || echo MISSING)"
+            echo "usr_include_socket_h: $(ls /usr/include/sys/socket.h 2>/dev/null || echo MISSING)"
+            dpkg -l | grep -cE "aarch64-linux-gnu|dwarves" | sed 's/^/dpkg_hits: /'
+          } | tee -a report.txt
+
       - name: 拉取预编译 clang
         env:
           CLANG_REF: ${{ inputs.clang_ref }}
@@ -84,6 +95,7 @@ jobs:
           JOBS: ${{ inputs.jobs }}
           CROSS_COMPILE: aarch64-linux-gnu-
           CLANG_TRIPLE: aarch64-linux-gnu-
+          KCPPFLAGS: --sysroot=/usr/aarch64-linux-gnu
         run: |
           set -u +e
           [ -d kernel ] || { echo "NO_SOURCE" | tee -a report.txt; exit 0; }
@@ -94,7 +106,7 @@ jobs:
           { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
           # kheaders 的 hdrtest 需要目标 libc 头（sys/socket.h），这里不为它卡住构建：关掉 IKHEADERS
           kernel/scripts/config --file "$OUT/.config" -d IKHEADERS || true
-          make -C kernel O="$OUT" ARCH=arm64 olddefconfig > olddef.log 2>&1 || true
+          make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig > olddef.log 2>&1 || true
           grep -E "CONFIG_IKHEADERS|CONFIG_DEBUG_INFO_BTF" "$OUT/.config" | tee -a report.txt || true
           echo "pahole: $(command -v pahole || echo missing)" | tee -a report.txt
           START=$(date +%s)
