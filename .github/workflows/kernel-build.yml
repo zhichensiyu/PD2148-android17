@@ -65,15 +65,15 @@ jobs:
         run: |
           set -u +e
           START=$(date +%s)
-          git clone --depth=1 -b "$BRANCH" --single-branch \
-            https://android.googlesource.com/kernel/common kernel > clone.log 2>&1
+          git clone --depth=1 -b "$BRANCH" --single-branch             https://android.googlesource.com/kernel/common kernel > clone.log 2>&1
           RC=$?
           END=$(date +%s)
-          { echo "=== clone rc=$RC $((END-START))s ==="; tail -5 clone.log; du -sh kernel 2>/dev/null; } | tee -a report.txt
+          echo "=== clone rc=$RC $((END-START))s ===" | tee -a report.txt
+          tail -5 clone.log | tee -a report.txt || true
+          du -sh kernel 2>/dev/null | tee -a report.txt || true
           if [ "$RC" -eq 0 ]; then
-            { echo "head=$(git -C kernel rev-parse HEAD)"; grep -m1 "^VERSION\|^PATCHLEVEL\|^SUBLEVEL" kernel/Makefile | tr '\n' ' '; echo; }
-            | tee -a report.txt
-            grep -m3 -E "^(VERSION|PATCHLEVEL|SUBLEVEL)" kernel/Makefile | tee -a report.txt
+            git -C kernel rev-parse HEAD | tee -a report.txt
+            grep -E "^VERSION|^PATCHLEVEL|^SUBLEVEL" kernel/Makefile | head -3 | tee -a report.txt
           fi
           exit 0
 
