@@ -93,7 +93,13 @@ jobs:
           timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$JOBS" Image > build.log 2>&1
           RC=$?
           END=$(date +%s)
-          { echo "=== build rc=$RC $((END-START))s ==="; tail -40 build.log; } | tee -a report.txt
+          { echo "=== build rc=$RC $((END-START))s ==="; tail -15 build.log; } | tee -a report.txt
+          {
+            echo "=== build 错误摘要 ==="
+            grep -nE "(\*\*\*|error:|Error [0-9]|No such file|not found|cannot find)" build.log | tail -25 || true
+            echo "--- build 前 25 行 ---"
+            head -25 build.log || true
+          } | tee -a report.txt
           {
             echo "=== 产物 ==="
             ls -l "$OUT/arch/arm64/boot/Image" 2>/dev/null || true
@@ -118,4 +124,12 @@ jobs:
         with:
           name: kernel-image
           path: out/arch/arm64/boot/Image
+          if-no-files-found: warn
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-log
+          path: build.log
           if-no-files-found: warn
