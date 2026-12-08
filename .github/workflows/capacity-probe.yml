@@ -1,8 +1,7 @@
 name: capacity-probe
 
-# 用途：量化 GitHub 免费 runner 能否承担 AOSP/ROM 构建（不拆机、不刷机）。
-# v4：v3 在 sync 中段 runner 静默死亡、日志丢失（疑似把 14 GB 的 / 写满）。改为写到 /mnt，
-#     并在 sync 期间每 30 s 记录剩余空间，可用空间 < 2 GB 时主动 kill，保证报告能落盘上传。
+# v5：只做环境探测 + repo init，不做 sync（v3/v4 都在 sync 约 15 min 时 runner 静默死亡、日志丢失，
+# 需要先拿到磁盘/内存基线数据；sync 的取证改为 v6 的进度提交方式）。
 
 on:
   workflow_dispatch:
@@ -11,19 +10,11 @@ on:
         description: "AOSP manifest 分支"
         required: false
         default: "android-14.0.0_r1"
-      sync_timeout_min:
-        description: "repo sync 最长分钟数"
-        required: false
-        default: "35"
-      jobs:
-        description: "repo sync 并发数"
-        required: false
-        default: "4"
 
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 60
     steps:
       - name: 记录初始环境
         run: |
@@ -31,13 +22,17 @@ jobs:
             echo "=== 初始环境 ==="
             echo "date: $(date -u +%FT%TZ)"
             echo "cores: $(nproc)"
-            free -g || true
+            echo "mem_total_mb: $(free -m | awk '/Mem:/{print $2}')"
+            echo "mem_avail_mb: $(free -m | awk '/Mem:/{print $7}')"
             echo "--- df -h ---"; df -h || true
+            echo "--- df -BG ---"; df -BG || true
             echo "--- lsblk ---"; lsblk || true
+            echo "--- mount /mnt ---"; mount | grep -E ' /mnt| / ' || true
           } | tee report.txt
 
       - name: 安装 repo 工具
         run: |
+          set -u +e
           sudo apt-get update -qq || true
           sudo apt-get install -y -qq git curl python3 || true
           mkdir -p "$HOME/bin"
@@ -46,71 +41,27 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
           { "$HOME/bin/repo" --version || echo "REPO_VERSION_FAIL"; } | tee -a report.txt
 
-      - name: 浅同步 AOSP（写到 /mnt，带磁盘守卫）
+      - name: repo init（不 sync）
         env:
           BRANCH: ${{ inputs.branch }}
-          SYNC_TIMEOUT: ${{ inputs.sync_timeout_min }}
-          JOBS: ${{ inputs.jobs }}
         run: |
           set -u +e
           ROOT=/mnt/aosp
-          if ! mkdir -p "$ROOT" 2>/dev/null; then ROOT="$HOME/aosp"; mkdir -p "$ROOT"; fi
-          { echo "=== 工作目录 ==="; echo "work_root=$ROOT"; df -h "$ROOT" || true; } | tee -a "$GITHUB_WORKSPACE/report.txt"
+          mkdir -p "$ROOT" 2>/dev/null || { ROOT="$HOME/aosp"; mkdir -p "$ROOT"; }
+          { echo "=== 工作目录 ==="; echo "work_root=$ROOT"; df -BG "$ROOT" || true; } | tee -a "$GITHUB_WORKSPACE/report.txt"
           cd "$ROOT" || exit 0
           git config --global user.name probe; git config --global user.email probe@local
-          START=$(date +%s)
           INIT_RC=0
-          repo init -u https://android.googlesource.com/platform/manifest -b "$BRANCH" \
+          timeout 10m repo init -u https://android.googlesource.com/platform/manifest -b "$BRANCH" \
             --depth=1 --partial-clone --clone-filter=blob:limit=10M > init.log 2>&1 || INIT_RC=$?
-          { echo "=== repo init (rc=$INIT_RC) ==="; tail -25 init.log; } | tee -a "$GITHUB_WORKSPACE/report.txt"
-          SYNC_RC=done_skip
-          if [ "$INIT_RC" -eq 0 ]; then
-            SYNC_RC=running
-            timeout "${SYNC_TIMEOUT}m" repo sync -c -j"${JOBS}" --no-tags --no-clone-bundle --optimized-fetch > sync.log 2>&1 &
-            SYNCPID=$!
-            while kill -0 "$SYNCPID" 2>/dev/null; do
-              sleep 30
-              FREE=$(df -BG --output=avail "$ROOT" 2>/dev/null | tail -1 | tr -dc '0-9')
-              SZ=$(du -sh "$ROOT" 2>/dev/null | cut -f1)
-              echo "$(date -u +%T) free=${FREE:-?}G size=${SZ:-?}" >> "$GITHUB_WORKSPACE/report.txt"
-              if [ -n "${FREE:-}" ] && [ "$FREE" -lt 2 ]; then
-                echo "$(date -u +%T) DISK_LOW(<2G) -> kill sync" >> "$GITHUB_WORKSPACE/report.txt"
-                kill "$SYNCPID" 2>/dev/null
-                SYNC_RC=disk_full
-                break
-              fi
-            done
-            wait "$SYNCPID" 2>/dev/null
-            RC=$?
-            [ "$SYNC_RC" = "running" ] && SYNC_RC="$RC"
-          fi
-          END=$(date +%s)
-          { echo "=== repo sync (rc=$SYNC_RC) ==="; [ -f sync.log ] && tail -30 sync.log; } | tee -a "$GITHUB_WORKSPACE/report.txt"
           {
-            echo "=== 同步结果 ==="
-            echo "init_exit=$INIT_RC sync_exit=$SYNC_RC elapsed_sec=$((END-START))"
-            echo "top_level_entries=$(ls -1 | wc -l)"
-            du -sh "$ROOT" 2>/dev/null || true
-            du -sh "$ROOT/.repo" 2>/dev/null || true
-            echo "--- df -h ---"; df -h || true
+            echo "=== repo init (rc=$INIT_RC) ==="
+            tail -30 init.log
+            echo "manifest_present=$([ -f .repo/manifest.xml ] && echo yes || echo no)"
+            du -sh .repo 2>/dev/null || true
+            df -BG "$ROOT" || true
           } | tee -a "$GITHUB_WORKSPACE/report.txt"
           exit 0
-
-      - name: 给出判定
-        run: |
-          AVAIL_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
-          MNT_GB=$(df -BG --output=avail /mnt 2>/dev/null | tail -1 | tr -dc '0-9')
-          {
-            echo "=== 判定 ==="
-            echo "根分区剩余: ${AVAIL_GB:-?} GB ; /mnt 剩余: ${MNT_GB:-?} GB"
-            if [ "${AVAIL_GB:-0}" -ge 45 ]; then
-              echo "结论: 空间勉强够单机型 out（仍需禁用 ccache 或分批构建）"
-            elif [ "${AVAIL_GB:-0}" -ge 25 ]; then
-              echo "结论: 只够同步与内核编译，不够整包构建"
-            else
-              echo "结论: 免费 runner 不适合承担整包构建"
-            fi
-          } | tee -a report.txt
 
       - name: 上传报告
         if: always()
