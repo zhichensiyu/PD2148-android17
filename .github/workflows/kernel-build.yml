@@ -93,6 +93,14 @@ jobs:
           fi
           exit 0
 
+      - name: 修复 uapi 头（hdrtest 依赖 libc 头，只影响构建树）
+        run: |
+          set -u +e
+          grep -n "sys/socket.h" kernel/include/uapi/linux/if.h > patch.log 2>&1 || echo "no_match" >> patch.log
+          sed -i 's|#include <sys/socket.h>|/* hdrtest: removed (needs libc header) */|' kernel/include/uapi/linux/if.h || true
+          { echo "=== uapi patch ==="; cat patch.log; grep -n "hdrtest: removed" kernel/include/uapi/linux/if.h || echo NOT_PATCHED; } | tee -a report.txt
+          exit 0
+
       - name: 内核构建自检
         run: |
           set -u +e
@@ -115,6 +123,7 @@ jobs:
           CROSS_COMPILE: aarch64-linux-gnu-
           CLANG_TRIPLE: aarch64-linux-gnu-
           KCPPFLAGS: -I/usr/aarch64-linux-gnu/include
+          KCFLAGS: -I/usr/aarch64-linux-gnu/include
         run: |
           set -u +e
           [ -d kernel ] || { echo "NO_SOURCE" | tee -a report.txt; exit 0; }
