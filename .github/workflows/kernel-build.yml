@@ -1,0 +1,121 @@
+name: kernel-build
+
+# 用途：在 GitHub 免费 runner 上编译 PD2148（SM7325/yupik）可用的 5.4 GKI 内核镜像。
+# 触发：Actions → kernel-build → Run workflow。
+# 产出：kernel-report（report.txt）+ kernel-image（Image / 可选 Image.gz）。
+# 约束：vendor 模块 vermagic 是 5.4.281-qgki-g563683b5daaa，与自编译镜像通常不一致；
+#       本 workflow 的作用是先验证工具链与构建链可行，再决定是否替换为 vivo 官方源码。
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "kernel/common 分支"
+        required: false
+        default: "android12-5.4-lts"
+      defconfig:
+        description: "arm64 defconfig 名"
+        required: false
+        default: "gki_defconfig"
+      jobs:
+        description: "并行编译数"
+        required: false
+        default: "4"
+      clang_ref:
+        description: "prebuilts/clang 分支"
+        required: false
+        default: "android12-release"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: 环境与依赖
+        run: |
+          {
+            echo "=== runner ==="
+            echo "date: $(date -u +%FT%TZ)"; echo "cores: $(nproc)"
+            free -g || true; df -BG / || true
+          } | tee report.txt
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev \
+            python3 cpio lz4 zstd zip unzip rsync || echo "APT_PARTIAL"
+
+      - name: 拉取预编译 clang
+        env:
+          CLANG_REF: ${{ inputs.clang_ref }}
+        run: |
+          set -u +e
+          mkdir -p "$HOME/tc"
+          BASE="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/${CLANG_REF}"
+          RC=1
+          for V in clang-r416183b clang-r433403 clang-r487747c; do
+            echo "try $V" | tee -a report.txt
+            if curl -fsSL --retry 3 --max-time 900 "$BASE/$V.tar.gz" -o "$HOME/tc/$V.tar.gz"; then
+              mkdir -p "$HOME/tc/$V" && tar xf "$HOME/tc/$V.tar.gz" -C "$HOME/tc/$V" && echo "CLANG_OK=$V" | tee -a report.txt
+              echo "CLANG_DIR=$HOME/tc/$V" >> "$GITHUB_ENV"; RC=0; break
+            fi
+          done
+          [ "$RC" -eq 0 ] || { echo "CLANG_ALL_FAIL" | tee -a report.txt; exit 0; }
+
+      - name: 拉取内核源码
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -u +e
+          START=$(date +%s)
+          git clone --depth=1 -b "$BRANCH" --single-branch \
+            https://android.googlesource.com/kernel/common kernel > clone.log 2>&1
+          RC=$?
+          END=$(date +%s)
+          { echo "=== clone rc=$RC $((END-START))s ==="; tail -5 clone.log; du -sh kernel 2>/dev/null; } | tee -a report.txt
+          if [ "$RC" -eq 0 ]; then
+            { echo "head=$(git -C kernel rev-parse HEAD)"; grep -m1 "^VERSION\|^PATCHLEVEL\|^SUBLEVEL" kernel/Makefile | tr '\n' ' '; echo; }
+            | tee -a report.txt
+            grep -m3 -E "^(VERSION|PATCHLEVEL|SUBLEVEL)" kernel/Makefile | tee -a report.txt
+          fi
+          exit 0
+
+      - name: 编译 Image
+        env:
+          DEFCONFIG: ${{ inputs.defconfig }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          set -u +e
+          [ -d kernel ] || { echo "NO_SOURCE" | tee -a report.txt; exit 0; }
+          [ -n "${CLANG_DIR:-}" ] || { echo "NO_CLANG" | tee -a report.txt; exit 0; }
+          export PATH="$CLANG_DIR/bin:$PATH"
+          clang --version | head -2 | tee -a report.txt
+          OUT="$PWD/out"; mkdir -p "$OUT"
+          { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
+          START=$(date +%s)
+          timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$JOBS" Image > build.log 2>&1
+          RC=$?
+          END=$(date +%s)
+          { echo "=== build rc=$RC $((END-START))s ==="; tail -40 build.log; } | tee -a report.txt
+          {
+            echo "=== 产物 ==="
+            ls -l "$OUT/arch/arm64/boot/Image" 2>/dev/null || true
+            echo "kernel_release: $(cat "$OUT/include/config/kernel.release" 2>/dev/null)"
+            echo "utsrelease: $(grep -m1 UTS_RELEASE "$OUT/include/generated/utsrelease.h" 2>/dev/null)"
+            echo "vendor_vermagic_expected: 5.4.281-qgki-g563683b5daaa"
+            df -BG "$OUT" || true
+          } | tee -a report.txt
+          exit 0
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-report
+          path: report.txt
+          if-no-files-found: warn
+
+      - name: 上传镜像
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-image
+          path: out/arch/arm64/boot/Image
+          if-no-files-found: warn
