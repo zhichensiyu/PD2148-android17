@@ -128,14 +128,14 @@ jobs:
           export PATH="$CLANG_DIR/bin:$PATH"
           clang --version | head -2 | tee -a report.txt
           OUT="$PWD/out"; mkdir -p "$OUT"
-          { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- KCPPFLAGS="-I/usr/aarch64-linux-gnu/include" KCFLAGS="-I/usr/aarch64-linux-gnu/include" "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
+          { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
           # kheaders 的 hdrtest 需要目标 libc 头（sys/socket.h），这里不为它卡住构建：关掉 IKHEADERS
           kernel/scripts/config --file "$OUT/.config" -d IKHEADERS || true
           make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig > olddef.log 2>&1 || true
           grep -E "CONFIG_IKHEADERS|CONFIG_DEBUG_INFO_BTF" "$OUT/.config" | tee -a report.txt || true
           echo "pahole: $(command -v pahole || echo missing)" | tee -a report.txt
           START=$(date +%s)
-          timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- KCPPFLAGS="-I/usr/aarch64-linux-gnu/include" KCFLAGS="-I/usr/aarch64-linux-gnu/include" -j"$JOBS" Image > build.log 2>&1
+          timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- -j"$JOBS" Image > build.log 2>&1
           RC=$?
           END=$(date +%s)
           { echo "=== build rc=$RC $((END-START))s ==="; tail -15 build.log; } | tee -a report.txt
