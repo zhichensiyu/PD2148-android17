@@ -14,3 +14,7 @@
   CC      drivers/pci/controller/dwc/pcie-designware-plat.o
   CC      net/wireless/core.o
   CC      drivers/of/address.o
+--- 16:30:29 tail ---
+  GEN     .version
+  CHK     include/generated/compile.h
+  LTO     vmlinux.o
