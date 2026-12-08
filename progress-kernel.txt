@@ -1,0 +1,4 @@
+--- 16:26:22 tail ---
+  CC      crypto/crypto_engine.o
+  CC      fs/kernfs/file.o
+  CC      fs/jbd2/journal.o
