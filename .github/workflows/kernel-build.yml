@@ -92,6 +92,11 @@ jobs:
           clang --version | head -2 | tee -a report.txt
           OUT="$PWD/out"; mkdir -p "$OUT"
           { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
+          # kheaders 的 hdrtest 需要目标 libc 头（sys/socket.h），这里不为它卡住构建：关掉 IKHEADERS
+          kernel/scripts/config --file "$OUT/.config" -d IKHEADERS || true
+          make -C kernel O="$OUT" ARCH=arm64 olddefconfig > olddef.log 2>&1 || true
+          grep -E "CONFIG_IKHEADERS|CONFIG_DEBUG_INFO_BTF" "$OUT/.config" | tee -a report.txt || true
+          echo "pahole: $(command -v pahole || echo missing)" | tee -a report.txt
           START=$(date +%s)
           timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- -j"$JOBS" Image > build.log 2>&1
           RC=$?
@@ -111,6 +116,7 @@ jobs:
             echo "vendor_vermagic_expected: 5.4.281-qgki-g563683b5daaa"
             df -BG "$OUT" || true
           } | tee -a report.txt
+          if [ "$RC" -ne 0 ]; then echo "BUILD_FAILED rc=$RC" | tee -a report.txt; exit 1; fi
           exit 0
 
       - name: 上传产物
