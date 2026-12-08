@@ -27,11 +27,15 @@ on:
         required: false
         default: "android12-release"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      - uses: actions/checkout@v4
       - name: 环境与依赖
         run: |
           {
@@ -135,8 +139,19 @@ jobs:
           grep -E "CONFIG_IKHEADERS|CONFIG_DEBUG_INFO_BTF" "$OUT/.config" | tee -a report.txt || true
           echo "pahole: $(command -v pahole || echo missing)" | tee -a report.txt
           START=$(date +%s)
-          timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- -j"$JOBS" Image > build.log 2>&1
-          RC=$?
+          W="$GITHUB_WORKSPACE"
+          git -C "$W" config user.name probe >/dev/null 2>&1; git -C "$W" config user.email probe@local >/dev/null 2>&1
+          ( timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- -j"$JOBS" Image > build.log 2>&1; echo "BUILD_RC=$?" >> build.log ) &
+          BPID=$!
+          while kill -0 "$BPID" 2>/dev/null; do
+            sleep 60
+            { echo "--- $(date -u +%T) tail ---"; tail -3 build.log 2>/dev/null; } >> "$W/progress-kernel.txt"
+            ( cd "$W" && git add -f progress-kernel.txt >/dev/null 2>&1 && git commit -qm "kernel progress $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:refs/heads/probe-progress >/dev/null 2>&1 )
+          done
+          wait "$BPID" 2>/dev/null
+          RC=$(grep -o "BUILD_RC=[0-9]*" build.log | tail -1 | cut -d= -f2); RC=${RC:-1}
+          { echo "=== FINAL rc=$RC ==="; tail -120 build.log; } >> "$W/progress-kernel.txt"
+          ( cd "$W" && git add -f progress-kernel.txt >/dev/null 2>&1 && git commit -qm "kernel final rc=$RC" >/dev/null 2>&1 && git push -q origin HEAD:refs/heads/probe-progress >/dev/null 2>&1 ) || true
           END=$(date +%s)
           { echo "=== build rc=$RC $((END-START))s ==="; tail -15 build.log; } | tee -a report.txt
           {
