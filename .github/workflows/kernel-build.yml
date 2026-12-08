@@ -3,6 +3,7 @@ name: kernel-build
 # 用途：在 GitHub 免费 runner 上编译 PD2148（SM7325/yupik）可用的 5.4 GKI 内核镜像。
 # 触发：Actions → kernel-build → Run workflow。
 # 产出：kernel-report（report.txt）+ kernel-image（Image / 可选 Image.gz）。
+# 关键点：必须带 CROSS_COMPILE/CLANG_TRIPLE=aarch64-linux-gnu-，否则 clang 以 x86_64 为 target，内联汇编报 unknown register 'x1'。
 # 约束：vendor 模块 vermagic 是 5.4.281-qgki-g563683b5daaa，与自编译镜像通常不一致；
 #       本 workflow 的作用是先验证工具链与构建链可行，再决定是否替换为 vivo 官方源码。
 
@@ -81,6 +82,8 @@ jobs:
         env:
           DEFCONFIG: ${{ inputs.defconfig }}
           JOBS: ${{ inputs.jobs }}
+          CROSS_COMPILE: aarch64-linux-gnu-
+          CLANG_TRIPLE: aarch64-linux-gnu-
         run: |
           set -u +e
           [ -d kernel ] || { echo "NO_SOURCE" | tee -a report.txt; exit 0; }
@@ -88,9 +91,9 @@ jobs:
           export PATH="$CLANG_DIR/bin:$PATH"
           clang --version | head -2 | tee -a report.txt
           OUT="$PWD/out"; mkdir -p "$OUT"
-          { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
+          { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
           START=$(date +%s)
-          timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$JOBS" Image > build.log 2>&1
+          timeout 120m make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- -j"$JOBS" Image > build.log 2>&1
           RC=$?
           END=$(date +%s)
           { echo "=== build rc=$RC $((END-START))s ==="; tail -15 build.log; } | tee -a report.txt
