@@ -51,6 +51,12 @@ jobs:
           echo "socket_h: $(ls /usr/aarch64-linux-gnu/include/sys/socket.h 2>/dev/null || echo MISSING)" | tee -a report.txt
           echo "pahole: $(command -v pahole || echo MISSING)" | tee -a report.txt
 
+      - name: 增加 swap（LTO/链接内存余量）
+        continue-on-error: true
+        run: |
+          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile || echo SWAP_FAIL
+          free -g | tee -a report.txt
+
       - name: 工具链自检
         run: |
           {
@@ -135,8 +141,10 @@ jobs:
           { echo "=== defconfig $DEFCONFIG ==="; make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- "$DEFCONFIG" 2>&1 | tail -5; } | tee -a report.txt
           # kheaders 的 hdrtest 需要目标 libc 头（sys/socket.h），这里不为它卡住构建：关掉 IKHEADERS
           kernel/scripts/config --file "$OUT/.config" -d IKHEADERS || true
+          # LTO 链接需要数 GB 内存，免费 runner 上多次在 LTO vmlinux.o 阶段挂掉：这里关掉 LTO
+          kernel/scripts/config --file "$OUT/.config" -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -e LTO_NONE || true
           make -C kernel O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig > olddef.log 2>&1 || true
-          grep -E "CONFIG_IKHEADERS|CONFIG_DEBUG_INFO_BTF" "$OUT/.config" | tee -a report.txt || true
+          grep -E "CONFIG_IKHEADERS|CONFIG_DEBUG_INFO_BTF|CONFIG_LTO" "$OUT/.config" | tee -a report.txt || true
           echo "pahole: $(command -v pahole || echo missing)" | tee -a report.txt
           START=$(date +%s)
           W="$GITHUB_WORKSPACE"
