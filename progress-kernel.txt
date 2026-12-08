@@ -26,3 +26,7 @@
   GEN     .version
   CHK     include/generated/compile.h
   LTO     vmlinux.o
+--- 16:33:34 tail ---
+  GEN     .version
+  CHK     include/generated/compile.h
+  LTO     vmlinux.o
