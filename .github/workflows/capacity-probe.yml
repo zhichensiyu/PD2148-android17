@@ -3,7 +3,7 @@ name: capacity-probe
 # 用途：在不拆机、不刷机的前提下，量化 GitHub 免费 runner 能不能承担 ROM 构建。
 # 触发：Actions 页面 → Run workflow（手动）。
 # 产出：probe-report（report.txt），含磁盘/核数/repo sync 结果/剩余空间判定。
-# v2 修正：v1 的 `repo init` 失败被 bash -e 直接中断（抓不到原因）；全部命令改为 `|| RC=$?` 兜住。
+# v3：移除 maximize-build-space（v1/v2 在该步之后的 sync 步骤里 runner 静默死亡、无日志），改为直接测 / 与 /mnt 的真实容量。
 
 on:
   workflow_dispatch:
@@ -26,18 +26,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: 腾磁盘（移除预装 SDK/工具链/docker 镜像）
-        continue-on-error: true
-        uses: easimon/maximize-build-space@master
-        with:
-          root-reserve-mb: 4096
-          swap-size-mb: 2048
-          remove-dotnet: "true"
-          remove-android: "true"
-          remove-haskell: "true"
-          remove-codeql: "true"
-          remove-docker-images: "true"
-
       - name: 记录初始环境
         run: |
           {
