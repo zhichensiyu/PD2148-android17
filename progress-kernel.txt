@@ -6,3 +6,7 @@
   CC      drivers/cpufreq/scmi-cpufreq.o
   AR      fs/built-in.a
   CC      drivers/cpufreq/scpi-cpufreq.o
+--- 16:28:26 tail ---
+  CC      net/mac80211/scan.o
+  CC      net/ipv6/mcast.o
+  CC      drivers/i2c/i2c-core-of.o
