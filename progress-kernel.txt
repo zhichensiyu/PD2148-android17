@@ -2,3 +2,7 @@
   CC      crypto/crypto_engine.o
   CC      fs/kernfs/file.o
   CC      fs/jbd2/journal.o
+--- 16:27:24 tail ---
+  CC      drivers/cpufreq/scmi-cpufreq.o
+  AR      fs/built-in.a
+  CC      drivers/cpufreq/scpi-cpufreq.o
