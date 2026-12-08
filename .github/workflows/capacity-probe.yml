@@ -1,0 +1,111 @@
+name: capacity-probe
+
+# 用途：在不拆机、不刷机的前提下，量化 GitHub 免费 runner 能不能承担 ROM 构建。
+# 触发：Actions 页面 → Run workflow（手动）。
+# 产出：probe-report（report.txt），含磁盘/核数/repo sync 结果/剩余空间判定。
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "AOSP manifest 分支"
+        required: false
+        default: "android-14.0.0_r1"
+      sync_timeout_min:
+        description: "repo sync 最长分钟数（受作业 6 小时上限约束）"
+        required: false
+        default: "40"
+      jobs:
+        description: "repo sync 并发数"
+        required: false
+        default: "4"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350          # 留 10 分钟余量，避免撞 6 小时硬上限
+    steps:
+      - name: 腾磁盘（移除预装 SDK/工具链/docker 镜像）
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 4096
+          swap-size-mb: 4096
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+
+      - name: 记录初始环境
+        run: |
+          {
+            echo "=== 初始环境 ==="
+            echo "date: $(date -u +%FT%TZ)"
+            echo "cores: $(nproc)"
+            free -g
+            df -h /
+          } | tee report.txt
+
+      - name: 安装 repo 工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git curl python3
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod a+x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          "$HOME/bin/repo" --version | tee -a report.txt
+
+      - name: 浅同步 AOSP（限时，允许超时）
+        env:
+          BRANCH: ${{ inputs.branch }}
+          SYNC_TIMEOUT: ${{ inputs.sync_timeout_min }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          set -u
+          mkdir -p "$HOME/aosp" && cd "$HOME/aosp"
+          git config --global user.name probe
+          git config --global user.email probe@local
+          START=$(date +%s)
+          repo init -u https://android.googlesource.com/platform/manifest \
+            -b "$BRANCH" --depth=1 --partial-clone --clone-filter=blob:limit=10M \
+            > init.log 2>&1
+          INIT_RC=$?
+          tail -15 init.log | tee -a "$GITHUB_WORKSPACE/report.txt"
+          # 注意：不要用管道接 tail，否则 $? 会变成 tail 的退出码
+          timeout "${SYNC_TIMEOUT}m" repo sync -c -j"${JOBS}" \
+            --no-tags --no-clone-bundle --optimized-fetch > sync.log 2>&1
+          SYNC_RC=$?
+          END=$(date +%s)
+          tail -30 sync.log | tee -a "$GITHUB_WORKSPACE/report.txt"
+          {
+            echo "=== 同步结果 ==="
+            echo "init_exit=$INIT_RC sync_exit=$SYNC_RC elapsed_sec=$((END-START))"
+            echo "top_level_entries=$(ls -1 | wc -l)"
+            du -sh . 2>/dev/null || true
+            du -sh .repo 2>/dev/null || true
+            df -h /
+          } | tee -a "$GITHUB_WORKSPACE/report.txt"
+
+      - name: 给出判定
+        run: |
+          AVAIL_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          {
+            echo "=== 判定 ==="
+            echo "剩余可用: ${AVAIL_GB} GB"
+            if [ "${AVAIL_GB:-0}" -ge 45 ]; then
+              echo "结论: 空间勉强够单机型 out（仍需禁用 ccache 或分批构建）"
+            elif [ "${AVAIL_GB:-0}" -ge 25 ]; then
+              echo "结论: 只够同步与内核编译，不够整包构建"
+            else
+              echo "结论: 免费 runner 不适合承担整包构建"
+            fi
+          } | tee -a report.txt
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-report
+          path: report.txt
+          if-no-files-found: warn
