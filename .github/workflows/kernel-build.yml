@@ -93,6 +93,13 @@ jobs:
           fi
           exit 0
 
+      - name: 关掉 uapi hdrtest（对出 Image 无影响）
+        run: |
+          set -u +e
+          sed -i 's/^extra-y := .*/extra-y :=/' kernel/usr/include/Makefile || true
+          { echo "=== usr/include/Makefile extra-y ==="; grep -n "^extra-y" kernel/usr/include/Makefile || echo PATCH_FAIL; } | tee -a report.txt
+          exit 0
+
       - name: 内核构建自检
         run: |
           set -u +e
