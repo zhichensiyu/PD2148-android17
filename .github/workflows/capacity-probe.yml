@@ -1,7 +1,7 @@
 name: capacity-probe
 
 # v6：带内存/磁盘守卫与进度回传（每 45 s 把内存、磁盘、体积 push 回仓库）。
-# 背景：v3/v4 在 sync 约 15 min 时 runner 静默死亡、日志丢失；v5 实测 runner 为 4 核 / 16 GB / 87 GB 可用盘，
+# 进度提交推到 probe-progress 分支（不再写 main）。背景：v3/v4 在 sync 约 15 min 时 runner 静默死亡、日志丢失；v5 实测 4 核 / 16 GB / 87 GB 可用盘，
 # 并没有磁盘不足问题，因此怀疑 OOM 把 runner agent 一起杀掉，改用进度提交保留死前数据。
 
 on:
@@ -80,7 +80,7 @@ jobs:
               PROJ=$(ls "$ROOT/.repo/projects" 2>/dev/null | wc -l)
               LINE="$(date -u +%T) mem_avail_mb=${MEM:-?} disk_free_g=${FREE:-?} size=${SZ:-?} projects=${PROJ:-?}"
               echo "$LINE" >> "$W/progress.txt"
-              ( cd "$W" && git add progress.txt report.txt >/dev/null 2>&1 && git commit -qm "progress $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:main >/dev/null 2>&1 )
+              ( cd "$W" && git add progress.txt report.txt >/dev/null 2>&1 && git commit -qm "progress $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:refs/heads/probe-progress >/dev/null 2>&1 )
               if [ -n "${MEM:-}" ] && [ "$MEM" -lt 900 ]; then echo "$LINE KILL_MEM" >> "$W/progress.txt"; SYNC_RC=mem_guard; kill -TERM -"$SYNCPID" 2>/dev/null; break; fi
               if [ -n "${FREE:-}" ] && [ "$FREE" -lt 3 ]; then echo "$LINE KILL_DISK" >> "$W/progress.txt"; SYNC_RC=disk_guard; kill -TERM -"$SYNCPID" 2>/dev/null; break; fi
               if [ "$(date +%s)" -gt "$END" ]; then echo "$LINE KILL_TIME" >> "$W/progress.txt"; SYNC_RC=time_guard; kill -TERM -"$SYNCPID" 2>/dev/null; break; fi
@@ -90,7 +90,7 @@ jobs:
           fi
           { echo "=== sync rc=$SYNC_RC ==="; [ -f sync.log ] && tail -20 sync.log; } | tee -a "$W/report.txt"
           { echo "=== 汇总 ==="; du -sh "$ROOT" 2>/dev/null; du -sh "$ROOT/.repo" 2>/dev/null; df -BG "$ROOT" || true; } | tee -a "$W/report.txt"
-          ( cd "$W" && git add progress.txt report.txt >/dev/null 2>&1 && git commit -qm "final $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:main >/dev/null 2>&1 ) || true
+          ( cd "$W" && git add progress.txt report.txt >/dev/null 2>&1 && git commit -qm "final $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:refs/heads/probe-progress >/dev/null 2>&1 ) || true
           exit 0
 
       - name: 上传报告
