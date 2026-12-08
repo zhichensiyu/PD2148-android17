@@ -1,7 +1,8 @@
 name: capacity-probe
 
-# v5：只做环境探测 + repo init，不做 sync（v3/v4 都在 sync 约 15 min 时 runner 静默死亡、日志丢失，
-# 需要先拿到磁盘/内存基线数据；sync 的取证改为 v6 的进度提交方式）。
+# v6：带内存/磁盘守卫与进度回传（每 45 s 把内存、磁盘、体积 push 回仓库）。
+# 背景：v3/v4 在 sync 约 15 min 时 runner 静默死亡、日志丢失；v5 实测 runner 为 4 核 / 16 GB / 87 GB 可用盘，
+# 并没有磁盘不足问题，因此怀疑 OOM 把 runner agent 一起杀掉，改用进度提交保留死前数据。
 
 on:
   workflow_dispatch:
@@ -10,12 +11,25 @@ on:
         description: "AOSP manifest 分支"
         required: false
         default: "android-14.0.0_r1"
+      minutes:
+        description: "sync 最长分钟数"
+        required: false
+        default: "20"
+      jobs:
+        description: "repo sync 并发数"
+        required: false
+        default: "2"
+
+permissions:
+  contents: write
 
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v4
+
       - name: 记录初始环境
         run: |
           {
@@ -23,11 +37,7 @@ jobs:
             echo "date: $(date -u +%FT%TZ)"
             echo "cores: $(nproc)"
             echo "mem_total_mb: $(free -m | awk '/Mem:/{print $2}')"
-            echo "mem_avail_mb: $(free -m | awk '/Mem:/{print $7}')"
-            echo "--- df -h ---"; df -h || true
-            echo "--- df -BG ---"; df -BG || true
-            echo "--- lsblk ---"; lsblk || true
-            echo "--- mount /mnt ---"; mount | grep -E ' /mnt| / ' || true
+            df -BG / || true
           } | tee report.txt
 
       - name: 安装 repo 工具
@@ -36,31 +46,51 @@ jobs:
           sudo apt-get update -qq || true
           sudo apt-get install -y -qq git curl python3 || true
           mkdir -p "$HOME/bin"
-          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo" || echo "DOWNLOAD_FAIL"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo" || echo DOWNLOAD_FAIL
           chmod a+x "$HOME/bin/repo" || true
           echo "$HOME/bin" >> "$GITHUB_PATH"
-          { "$HOME/bin/repo" --version || echo "REPO_VERSION_FAIL"; } | tee -a report.txt
+          { "$HOME/bin/repo" --version || echo REPO_FAIL; } | tee -a report.txt
 
-      - name: repo init（不 sync）
+      - name: 同步（守卫：内存<900MB / 磁盘<3G / 到时限 即中止）
         env:
           BRANCH: ${{ inputs.branch }}
+          MINUTES: ${{ inputs.minutes }}
+          JOBS: ${{ inputs.jobs }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -u +e
-          ROOT=/mnt/aosp
-          mkdir -p "$ROOT" 2>/dev/null || { ROOT="$HOME/aosp"; mkdir -p "$ROOT"; }
-          { echo "=== 工作目录 ==="; echo "work_root=$ROOT"; df -BG "$ROOT" || true; } | tee -a "$GITHUB_WORKSPACE/report.txt"
-          cd "$ROOT" || exit 0
+          ROOT="$HOME/aosp"; mkdir -p "$ROOT"; cd "$ROOT" || exit 0
           git config --global user.name probe; git config --global user.email probe@local
           INIT_RC=0
           timeout 10m repo init -u https://android.googlesource.com/platform/manifest -b "$BRANCH" \
             --depth=1 --partial-clone --clone-filter=blob:limit=10M > init.log 2>&1 || INIT_RC=$?
-          {
-            echo "=== repo init (rc=$INIT_RC) ==="
-            tail -30 init.log
-            echo "manifest_present=$([ -f .repo/manifest.xml ] && echo yes || echo no)"
-            du -sh .repo 2>/dev/null || true
-            df -BG "$ROOT" || true
-          } | tee -a "$GITHUB_WORKSPACE/report.txt"
+          { echo "=== repo init rc=$INIT_RC ==="; tail -15 init.log; } | tee -a "$GITHUB_WORKSPACE/report.txt"
+          W="$GITHUB_WORKSPACE"
+          git -C "$W" config user.name probe; git -C "$W" config user.email probe@local
+          SYNC_RC=skip
+          if [ "$INIT_RC" -eq 0 ]; then
+            setsid repo sync -c -j"${JOBS}" --no-tags --no-clone-bundle --optimized-fetch > sync.log 2>&1 &
+            SYNCPID=$!
+            END=$(( $(date +%s) + MINUTES*60 ))
+            while kill -0 "$SYNCPID" 2>/dev/null; do
+              sleep 45
+              MEM=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+              FREE=$(df -BG --output=avail "$ROOT" 2>/dev/null | tail -1 | tr -dc '0-9')
+              SZ=$(du -sh "$ROOT" 2>/dev/null | cut -f1)
+              PROJ=$(ls "$ROOT/.repo/projects" 2>/dev/null | wc -l)
+              LINE="$(date -u +%T) mem_avail_mb=${MEM:-?} disk_free_g=${FREE:-?} size=${SZ:-?} projects=${PROJ:-?}"
+              echo "$LINE" >> "$W/progress.txt"
+              ( cd "$W" && git add progress.txt report.txt >/dev/null 2>&1 && git commit -qm "progress $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:main >/dev/null 2>&1 )
+              if [ -n "${MEM:-}" ] && [ "$MEM" -lt 900 ]; then echo "$LINE KILL_MEM" >> "$W/progress.txt"; SYNC_RC=mem_guard; kill -TERM -"$SYNCPID" 2>/dev/null; break; fi
+              if [ -n "${FREE:-}" ] && [ "$FREE" -lt 3 ]; then echo "$LINE KILL_DISK" >> "$W/progress.txt"; SYNC_RC=disk_guard; kill -TERM -"$SYNCPID" 2>/dev/null; break; fi
+              if [ "$(date +%s)" -gt "$END" ]; then echo "$LINE KILL_TIME" >> "$W/progress.txt"; SYNC_RC=time_guard; kill -TERM -"$SYNCPID" 2>/dev/null; break; fi
+            done
+            wait "$SYNCPID" 2>/dev/null; RC=$?
+            [ "$SYNC_RC" = "skip" ] && SYNC_RC="$RC"
+          fi
+          { echo "=== sync rc=$SYNC_RC ==="; [ -f sync.log ] && tail -20 sync.log; } | tee -a "$W/report.txt"
+          { echo "=== 汇总 ==="; du -sh "$ROOT" 2>/dev/null; du -sh "$ROOT/.repo" 2>/dev/null; df -BG "$ROOT" || true; } | tee -a "$W/report.txt"
+          ( cd "$W" && git add progress.txt report.txt >/dev/null 2>&1 && git commit -qm "final $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:main >/dev/null 2>&1 ) || true
           exit 0
 
       - name: 上传报告
@@ -68,5 +98,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: probe-report
-          path: report.txt
+          path: |
+            report.txt
+            progress.txt
           if-no-files-found: warn
