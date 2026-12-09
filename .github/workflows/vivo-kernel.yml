@@ -18,6 +18,9 @@ on:
         required: false
         default: "119"
 
+permissions:
+  contents: write
+
 jobs:
   vivo:
     runs-on: ubuntu-latest
@@ -41,7 +44,6 @@ jobs:
           echo "url_len=${#URL}" | tee -a report.txt
           if [ -z "$URL" ]; then echo "NO_URL" | tee -a report.txt; exit 0; fi
           echo "$URL" > url.txt
-          curl -sSI --max-time 60 "$URL" | head -12 | tee -a report.txt
           START=$(date +%s)
           curl -sSL --max-time 3000 --retry 2 -o src.pkg "$URL"
           RC=$?; END=$(date +%s)
@@ -71,10 +73,72 @@ jobs:
           } | tee -a report.txt
           exit 0
 
+      - name: 预编译 clang（6.6 需要 clang>=14）
+        if: ${{ inputs.mode == 'build' }}
+        run: |
+          set -u +e
+          mkdir -p "$HOME/tc"; BASE="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release"
+          for V in clang-r487747c clang-r510928; do
+            if curl -fsSL --max-time 900 "$BASE/$V.tar.gz" -o "$HOME/tc/$V.tgz"; then
+              mkdir -p "$HOME/tc/$V" && tar xf "$HOME/tc/$V.tgz" -C "$HOME/tc/$V" && echo "CLANG_DIR=$HOME/tc/$V" >> "$GITHUB_ENV" && echo "CLANG_OK=$V" | tee -a report.txt && break
+            fi
+          done
+          [ -n "${CLANG_DIR:-}" ] || { sudo apt-get install -y -qq clang lld || true; echo "CLANG_FALLBACK_APT" | tee -a report.txt; }
+          exit 0
+
+      - name: 编译 Image + modules
+        if: ${{ inputs.mode == 'build' }}
+        env:
+          JOBS: "4"
+        run: |
+          set -u +e
+          ROOT=$(ls -d src/*/ | head -1); [ -n "$ROOT" ] || { echo "NO_SRC" | tee -a report.txt; exit 0; }
+          export PATH="${CLANG_DIR:-/usr}/bin:$PATH"
+          clang --version | head -2 | tee -a report.txt
+          OUT="$PWD/out"; mkdir -p "$OUT"
+          CC_OPTS="ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu-"
+          { echo "=== defconfig gki_defconfig ==="; make -C "$ROOT" O="$OUT" $CC_OPTS gki_defconfig 2>&1 | tail -5; } | tee -a report.txt
+          "$ROOT/scripts/config" --file "$OUT/.config" -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -e LTO_NONE -d IKHEADERS -d DEBUG_INFO_BTF -d MODULE_SIG -d SYSTEM_TRUSTED_KEYS || true
+          make -C "$ROOT" O="$OUT" $CC_OPTS olddefconfig > olddef.log 2>&1 || true
+          grep -E "CONFIG_LTO|CONFIG_IKHEADERS|CONFIG_MODULES=" "$OUT/.config" | tee -a report.txt || true
+          sed -i 's/^extra-y := .*/extra-y :=/' "$ROOT/usr/include/Makefile" 2>/dev/null || true
+          START=$(date +%s)
+          ( timeout 110m make -C "$ROOT" O="$OUT" $CC_OPTS -j"$JOBS" Image modules > build.log 2>&1; echo "BUILD_RC=$?" >> build.log ) &
+          BPID=$!
+          W="$GITHUB_WORKSPACE"; git -C "$W" config user.name probe >/dev/null 2>&1; git -C "$W" config user.email probe@local >/dev/null 2>&1
+          while kill -0 "$BPID" 2>/dev/null; do
+            sleep 60
+            { echo "--- $(date -u +%T) ---"; tail -2 build.log 2>/dev/null; } >> "$W/progress-vivo.txt"
+            ( cd "$W" && git add -f progress-vivo.txt >/dev/null 2>&1 && git commit -qm "vivo progress $(date -u +%T)" >/dev/null 2>&1 && git push -q origin HEAD:refs/heads/probe-progress >/dev/null 2>&1 )
+          done
+          wait "$BPID" 2>/dev/null
+          RC=$(grep -o "BUILD_RC=[0-9]*" build.log | tail -1 | cut -d= -f2); RC=${RC:-1}
+          { echo "=== build rc=$RC $(( $(date +%s)-START ))s ==="; grep -nE "(\*\*\*|error:)" build.log | tail -15; } | tee -a report.txt
+          { echo "--- build tail ---"; tail -8 build.log; } | tee -a report.txt
+          if [ -f "$OUT/arch/arm64/boot/Image" ]; then
+            { echo "=== Image ==="; ls -l "$OUT/arch/arm64/boot/Image"; cat "$OUT/include/config/kernel.release" 2>/dev/null; } | tee -a report.txt
+            INSTALL_MOD_PATH="$OUT/modinst" make -C "$ROOT" O="$OUT" $CC_OPTS modules_install > mod.log 2>&1 || true
+            { echo "=== modules ==="; find "$OUT/modinst" -name "*.ko" 2>/dev/null | wc -l; du -sh "$OUT/modinst" 2>/dev/null; } | tee -a report.txt
+            ( cd "$OUT" && tar czf modules.tgz -C modinst . 2>/dev/null || true )
+          fi
+          { echo "FINAL rc=$RC"; tail -80 build.log; } >> "$W/progress-vivo.txt"
+          ( cd "$W" && git add -f progress-vivo.txt >/dev/null 2>&1 && git commit -qm "vivo final rc=$RC" >/dev/null 2>&1 && git push -q origin HEAD:refs/heads/probe-progress >/dev/null 2>&1 ) || true
+          exit 0
+
       - name: 上传报告
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vivo-report
           path: report.txt
+          if-no-files-found: warn
+
+      - name: 上传镜像与模块
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vivo-kernel-artifacts
+          path: |
+            out/arch/arm64/boot/Image
+            out/modules.tgz
           if-no-files-found: warn
