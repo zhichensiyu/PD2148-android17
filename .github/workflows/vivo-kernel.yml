@@ -62,8 +62,10 @@ jobs:
           esac
           {
             echo "=== 顶层 ==="; ls -1 src | head -20
-            echo "=== 版本 ==="; T=$(ls -d src/*/ | head -1); echo "root=$T"
-            grep -m3 -E "^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)" "$T/Makefile" 2>/dev/null || echo NO_MAKEFILE
+            echo "=== 版本 ==="
+            T=""; for d in src src/*/; do if [ -f "$d/Makefile" ] && [ -d "$d/arch/arm64" ]; then T="$d"; break; fi; done
+            echo "root=${T:-NONE}"
+            grep -m4 -E "^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)" "${T:-/nonexistent}/Makefile" 2>/dev/null || echo NO_MAKEFILE
             echo "=== defconfig 数量 ==="; ls "$T/arch/arm64/configs" 2>/dev/null | wc -l
             ls "$T/arch/arm64/configs" 2>/dev/null | grep -iE "vivo|qcom|kona|yupik|gki|v29|sm7325" || ls "$T/arch/arm64/configs" 2>/dev/null | head -15
             echo "=== 构建脚本 ==="; ls "$T" | grep -iE "^build|\.sh$|bazel|\.bzl" | head -10
@@ -92,7 +94,12 @@ jobs:
           JOBS: "4"
         run: |
           set -u +e
-          ROOT=$(ls -d src/*/ | head -1); [ -n "$ROOT" ] || { echo "NO_SRC" | tee -a report.txt; exit 0; }
+          ROOT=""
+          for d in src src/*/; do
+            if [ -f "$d/Makefile" ] && [ -d "$d/arch/arm64" ]; then ROOT="$d"; break; fi
+          done
+          [ -n "$ROOT" ] || { echo "NO_SRC_ROOT" | tee -a report.txt; exit 0; }
+          echo "root=$ROOT" | tee -a report.txt
           export PATH="${CLANG_DIR:-/usr}/bin:$PATH"
           clang --version | head -2 | tee -a report.txt
           OUT="$PWD/out"; mkdir -p "$OUT"
