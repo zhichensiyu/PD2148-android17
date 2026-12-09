@@ -1,0 +1,80 @@
+name: vivo-kernel
+
+# 用途：拉取 vivo 公开内核源码（opensource.vivo.com 的 *_kernel_oss 包），先摸清目录结构，再按需编译。
+# 背景：PD2148 无公开源码；同平台 SM7325 的 vivo V29（projectSourceId=119）是可用参考平台。
+# 下载直链为 10 分钟有效期的签名 URL，必须每次运行现取：
+#   POST https://opensource.vivo.com/api/project/getPubSourceDownloadUrl
+#   Content-Type: application/x-www-form-urlencoded ; body: projectSourceId=<id>
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "inspect=只下载并摸结构；build=下载后尝试编译"
+        required: false
+        default: "inspect"
+      project_source_id:
+        description: "vivo projectSourceId（119 = android_15.0_kernel_SM7325 / vivo V29）"
+        required: false
+        default: "119"
+
+jobs:
+  vivo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: 环境与依赖
+        continue-on-error: true
+        run: |
+          echo "date: $(date -u +%FT%TZ)"; nproc; free -g; df -BG /
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev cpio lz4 zstd zip unzip rsync dwarves gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3 || echo APT_PARTIAL
+
+      - name: 取签名直链并下载源码
+        env:
+          PSID: ${{ inputs.project_source_id }}
+        run: |
+          set -u +e
+          URL=$(curl -sS -X POST "https://opensource.vivo.com/api/project/getPubSourceDownloadUrl" \
+                 -H "Content-Type: application/x-www-form-urlencoded;charset=UTF-8" \
+                 -d "projectSourceId=${PSID}" | python3 -c "import sys,json;print(json.load(sys.stdin).get('data') or '')")
+          echo "url_len=${#URL}" | tee -a report.txt
+          if [ -z "$URL" ]; then echo "NO_URL" | tee -a report.txt; exit 0; fi
+          echo "$URL" > url.txt
+          curl -sSI --max-time 60 "$URL" | head -12 | tee -a report.txt
+          START=$(date +%s)
+          curl -sSL --max-time 3000 --retry 2 -o src.pkg "$URL"
+          RC=$?; END=$(date +%s)
+          { echo "=== download rc=$RC $((END-START))s ==="; ls -l src.pkg; file src.pkg; } | tee -a report.txt
+          exit 0
+
+      - name: 解包并摸清结构
+        run: |
+          set -u +e
+          [ -f src.pkg ] || { echo "NO_PACKAGE" | tee -a report.txt; exit 0; }
+          mkdir -p src
+          case "$(file -b src.pkg)" in
+            *gzip*) tar xzf src.pkg -C src 2>&1 | tail -3 ;;
+            *Zip*)  unzip -q src.pkg -d src 2>&1 | tail -3 ;;
+            *)      tar xf src.pkg -C src 2>&1 | tail -3 ;;
+          esac
+          {
+            echo "=== 顶层 ==="; ls -1 src | head -20
+            echo "=== 版本 ==="; T=$(ls -d src/*/ | head -1); echo "root=$T"
+            grep -m3 -E "^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)" "$T/Makefile" 2>/dev/null || echo NO_MAKEFILE
+            echo "=== defconfig 数量 ==="; ls "$T/arch/arm64/configs" 2>/dev/null | wc -l
+            ls "$T/arch/arm64/configs" 2>/dev/null | grep -iE "vivo|qcom|kona|yupik|gki|v29|sm7325" || ls "$T/arch/arm64/configs" 2>/dev/null | head -15
+            echo "=== 构建脚本 ==="; ls "$T" | grep -iE "^build|\.sh$|bazel|\.bzl" | head -10
+            ls "$T/build" 2>/dev/null | head -10
+            echo "=== 预置工具链 ==="; ls "$T" | grep -iE "prebuilt|toolchain|clang" | head -5
+            du -sh "$T" 2>/dev/null
+          } | tee -a report.txt
+          exit 0
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vivo-report
+          path: report.txt
+          if-no-files-found: warn
